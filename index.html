@@ -988,8 +988,10 @@ window.addEventListener('beforeunload',e=>{if(kmState.dirty){e.preventDefault();
 // Welfare annuale e autorizzazioni PDR: caricamento esclusivo su richiesta admin.
 let welfareRequest=0;
 function staffWelfareHtml(person){
- if(!state.isAdmin||person.source!=='magazzino')return '';
- return `<section class="card" id="staffWelfareCard" style="margin:17px 0"><div class="row"><div><h3>Welfare e PDR 2026</h3><p class="sub">Scheda annuale riservata all’amministratore.</p></div><button type="button" class="btn secondary small" id="openStaffWelfare">Apri scheda welfare</button></div><div id="staffWelfareBody"></div></section>`;
+ const detail=state.personnelDetails.find(d=>d.persona_key===person.personKey);
+ const rete=person.source==='rete'&&/^multiservizi(?:\s|$)/i.test(String(detail?.tipo_contratto||'').trim());
+ if(!state.isAdmin||(person.source!=='magazzino'&&!rete))return '';
+ return `<section class="card" id="staffWelfareCard" style="margin:17px 0"><div class="row"><div><h3>${rete?'Welfare 2026':'Welfare e PDR 2026'}</h3><p class="sub">Scheda annuale riservata all’amministratore.</p></div><button type="button" class="btn secondary small" id="openStaffWelfare">Apri scheda welfare</button></div><div id="staffWelfareBody"></div></section>`;
 }
 async function welfareAdmin(){
  if(!state.isAdmin||!state.sessionUserId)throw Error('Accesso riservato all’amministratore.');
@@ -1008,7 +1010,10 @@ async function loadStaffWelfare(person){
  try{
   await welfareAdmin();
   const dip=Number(person.ID_Dipendente||person.displayId);
-  const [annual,exceptions,months]=await Promise.all([
+  const rete=person.source==='rete';
+  const [annual,exceptions,months]=rete
+   ? [await db.rpc('nexus_welfare_rete',{p_persona:dip}),{data:[]},{data:[]}]
+   : await Promise.all([
    db.from('WelfareAnnualeRiepilogo').select('*').eq('dipendente_id',dip).eq('anno',2026).maybeSingle(),
    db.from('PdrCameriEccezioni').select('*').eq('dipendente_id',dip).order('mese'),
    db.from('PdrCameriMesi').select('mese,stato').order('mese')
@@ -1016,11 +1021,11 @@ async function loadStaffWelfare(person){
   for(const result of [annual,exceptions,months])if(result.error)throw result.error;
   if(!current())return;
   const w=annual.data||{},exc=exceptions.data||[],openMonths=(months.data||[]).filter(m=>m.stato==='aperto');
-  host.innerHTML=`<p class="sub">Anno 2026 · ID dipendente ${dip}</p>
+  host.innerHTML=`<p class="sub">Anno 2026 · ${rete?'ID persona nei punti vendita':'ID dipendente'} ${dip}</p>
    ${!w.dipendente_id?'<p class="notice">Prima compilazione: verifica anche il welfare PDR e gli altri fringe benefit già erogati nel 2026.</p>':''}
    ${w.superamento?'<p class="notice alert">Totale oltre il massimale. Il residuo disponibile è zero; verificare il trattamento con le paghe.</p>':''}
    <div class="grid" style="margin:15px 0">${[['Massimale',w.massimale??1000],['Welfare PDR utilizzato',w.welfare_pdr_utilizzato??0],['Welfare PDR impegnato',w.welfare_pdr_impegnato??0],['Residuo disponibile',w.residuo_disponibile??1000]].map(([label,value])=>`<div class="metric"><span>${escape(label)}</span><strong>${euro(Number(value))}</strong></div>`).join('')}</div>
-   <p>Totale erogato: <strong>${euro(Number(w.totale_erogato||0))}</strong>${!w.ricognizione_completa?' · Ricognizione da completare: il motore PDR considera il welfare disponibile pari a zero.':''}</p>
+   <p>Totale erogato: <strong>${euro(Number(w.totale_erogato||0))}</strong>${!w.ricognizione_completa?(rete?' · Ricognizione da completare':' · Ricognizione da completare: il motore PDR considera il welfare disponibile pari a zero.'):''}</p>
    <form id="staffWelfareForm" class="form-grid">
     <label class="field">Figli fiscalmente a carico<select name="figli"><option value="no">No</option><option value="si" ${w.figli_a_carico?'selected':''}>Sì</option></select></label>
     <label class="field">Dichiarazione verificata<select name="verificata"><option value="no">No</option><option value="si" ${w.dichiarazione_verificata?'selected':''}>Sì</option></select></label>
@@ -1032,9 +1037,9 @@ async function loadStaffWelfare(person){
     <div class="controls full"><button class="btn" type="submit">Salva scheda welfare</button><span id="staffWelfareMessage" role="status"></span></div>
    </form>
    <p class="sub">${w.aggiornato_il?'Ultimo aggiornamento: '+escape(new Date(w.aggiornato_il).toLocaleString('it-IT'))+' · Autore '+escape(w.aggiornato_da):'Scheda non ancora registrata.'}</p>
-   <h3 style="margin-top:24px">Eccezioni malattia PDR</h3><p class="sub">Autorizzare solo un ricovero o un evento grave documentato. La motivazione resta riservata in Amministrazione.</p>
+   ${rete?'':`<h3 style="margin-top:24px">Eccezioni malattia PDR</h3><p class="sub">Autorizzare solo un ricovero o un evento grave documentato. La motivazione resta riservata in Amministrazione.</p>
    ${exc.length?`<div class="table-wrap"><table><thead><tr><th>Mese</th><th>Esito</th><th>Tipo</th><th>Motivazione riservata</th><th>Autore / data</th></tr></thead><tbody>${exc.map(x=>`<tr><td>${escape(monthName(x.mese.slice(0,7)))}</td><td>${x.autorizzata?'Autorizzata':'Revocata'}</td><td>${escape(x.tipo)}</td><td>${escape(x.motivazione_riservata)}</td><td>${escape(x.autorizzato_da)}<br>${escape(new Date(x.autorizzato_il).toLocaleString('it-IT'))}</td></tr>`).join('')}</tbody></table></div>`:'<p>Nessuna eccezione registrata.</p>'}
-   ${openMonths.length?`<form id="staffPdrExceptionForm" class="form-grid" style="margin-top:14px"><label class="field">Mese<select name="mese">${openMonths.map(m=>`<option value="${m.mese}">${escape(monthName(m.mese.slice(0,7)))}</option>`).join('')}</select></label><label class="field">Esito<select name="autorizzata"><option value="si">Autorizza eccezione</option><option value="no">Revoca eccezione</option></select></label><label class="field">Tipo<select name="tipo"><option value="ricovero">Ricovero ospedaliero</option><option value="evento_grave">Evento grave</option></select></label><label class="field full">Motivazione riservata<textarea name="motivo" required minlength="5" maxlength="6000" rows="3"></textarea></label><div class="controls full"><button class="btn" type="submit">Registra decisione</button><span id="staffPdrExceptionMessage" role="status"></span></div></form>`:'<p class="notice">Le eccezioni si registrano sui mesi aperti nella sezione PDR di Gestione Ore. I mesi chiusi e già pagati restano protetti.</p>'}`;
+   ${openMonths.length?`<form id="staffPdrExceptionForm" class="form-grid" style="margin-top:14px"><label class="field">Mese<select name="mese">${openMonths.map(m=>`<option value="${m.mese}">${escape(monthName(m.mese.slice(0,7)))}</option>`).join('')}</select></label><label class="field">Esito<select name="autorizzata"><option value="si">Autorizza eccezione</option><option value="no">Revoca eccezione</option></select></label><label class="field">Tipo<select name="tipo"><option value="ricovero">Ricovero ospedaliero</option><option value="evento_grave">Evento grave</option></select></label><label class="field full">Motivazione riservata<textarea name="motivo" required minlength="5" maxlength="6000" rows="3"></textarea></label><div class="controls full"><button class="btn" type="submit">Registra decisione</button><span id="staffPdrExceptionMessage" role="status"></span></div></form>`:'<p class="notice">Le eccezioni si registrano sui mesi aperti nella sezione PDR di Gestione Ore. I mesi chiusi e già pagati restano protetti.</p>'}`}`;
   document.getElementById('staffWelfareForm').onsubmit=async e=>{
    e.preventDefault();const f=e.currentTarget,b=f.querySelector('button[type=submit]'),msg=document.getElementById('staffWelfareMessage');
    b.disabled=true;
@@ -1042,7 +1047,10 @@ async function loadStaffWelfare(person){
     await welfareAdmin();
     if(f.elements.verificata.value==='si'&&!f.elements.data.value)throw Error('Inserisci la data della dichiarazione verificata.');
     const payload={dipendente_id:dip,anno:2026,revisione_attesa:w.revisione||0,figli_a_carico:f.elements.figli.value==='si',dichiarazione_verificata:f.elements.verificata.value==='si',data_dichiarazione:f.elements.data.value||null,fringe_esterni:Number(f.elements.esterni.value),pdr_pregresso:Number(f.elements.pregresso.value),ricognizione_completa:f.elements.completa.value==='si',note_riservate:f.elements.note.value.trim()};
-    const {data,error}=await db.rpc('nexus_pdr_operazione',{p_operazione:'welfare',p_dati:payload});if(error)throw error;
+    const {data,error}=rete
+     ? await db.rpc('nexus_welfare_rete',{p_persona:dip,p_dati:payload})
+     : await db.rpc('nexus_pdr_operazione',{p_operazione:'welfare',p_dati:payload});
+    if(error)throw error;
     if(current()){await loadStaffWelfare(person);notify(data?.superamento?'Scheda salvata: totale oltre il massimale.':'Scheda welfare salvata.',!!data?.superamento);}
    }catch(error){if(current())msg.textContent=error.message;}finally{if(b.isConnected)b.disabled=false;}
   };
